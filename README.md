@@ -1,9 +1,11 @@
 # ESP32 CPU/MEM Monitor
 
 Analogue panel gauges that show your Windows PC's CPU and memory usage. A small Windows
-tray app samples both values every second and sends them over Wi-Fi (MQTT) to an ESP32,
-which drives two needle gauges through an I2C DAC. When the PC stops sending, the needles
-fall back to zero on their own.
+tray app samples both values every second and sends them over Wi-Fi to an ESP32
+microcontroller, using MQTT (a lightweight publish/subscribe messaging protocol). The
+ESP32 drives two needle gauges through a DAC (digital-to-analogue converter) connected
+over I2C, a two-wire bus for chips on the same board. When the PC stops sending, the
+needles fall back to zero on their own.
 
 ```text
  Windows PC                          Wi-Fi / MQTT                 ESP32
@@ -20,8 +22,10 @@ This is a working prototype, not a finished product; see [Status](#status-and-li
 ## Features
 
 - CPU and memory usage on two analogue gauges, updated every second.
-- The ESP32 runs its own MQTT broker and is found as `resmon.local`; no server needed.
-- Wi-Fi setup over Bluetooth LE from a pairing wizard in the tray app, encrypted and
+- The ESP32 runs its own MQTT broker (the server that passes messages between
+  clients), so no separate server is needed. The PC finds it as `resmon.local` through
+  mDNS, which resolves local names without a DNS server.
+- Wi-Fi setup over Bluetooth Low Energy (BLE) from a pairing wizard in the tray app, encrypted and
   protected by an 8-character pairing code. No Wi-Fi password in the firmware by default
   (an optional development fallback can compile one in).
 - Gauges fall to zero when data stops; out-of-range or malformed values are ignored.
@@ -39,10 +43,11 @@ This is a working prototype, not a finished product; see [Status](#status-and-li
   6–9 V (never connect 12 V), and GPIO is 3.3 V.
 - A Wi-Fi network that offers 2.4 GHz for the ESP32, on the same LAN as the PC.
 - A Windows 10 (2004 or later) or Windows 11 PC with Bluetooth LE for pairing.
-- [PlatformIO](https://platformio.org/) to build the firmware.
-- The [.NET](https://dotnet.microsoft.com/) 9 SDK to build and run the daemon, or a newer
-  SDK plus the .NET 9 Desktop Runtime: the daemon and its tests target .NET 9 and need
-  that runtime.
+- [PlatformIO](https://platformio.org/) to build the firmware: either the PlatformIO IDE
+  extension for VS Code, or PlatformIO Core, which provides the `pio` command.
+- To build and run the daemon: either the [.NET](https://dotnet.microsoft.com/) 9 SDK,
+  or a newer SDK plus the .NET 9 Desktop Runtime (the daemon and its tests target
+  .NET 9).
 
 ## Quick start
 
@@ -95,6 +100,8 @@ every 30 s):
 Provisioning: name=PROV_RESMON_A1B2C3 pop=ABCDEFGH
 ```
 
+`name` is the Bluetooth name the wizard shows, and `pop` is the pairing code.
+
 Close the serial monitor before pairing, so the wizard can read the code over USB.
 If instead the board connects to a Wi-Fi network it already knew, see
 [boards that already have Wi-Fi settings](docs/provisioning.md#boards-that-already-have-wi-fi-settings).
@@ -107,10 +114,13 @@ daemon\ResourceMonitorDaemon\bin\Release\net9.0-windows10.0.19041.0\ResourceMoni
 ```
 
 The app lives in the notification area; on Windows 11 its icon may be in the hidden-icons
-overflow. Until a device is paired, an "MQTT connection failed" notification (on the
-[first run](docs/daemon.md#first-run-pairing-prompt): *No device found — click to
-pair*) is expected. There is no installer yet;
-to start the daemon with Windows, put a shortcut to the exe in your Startup folder.
+overflow. Until a device is paired, the daemon shows an "MQTT connection failed"
+notification; that is expected. On the very
+[first run](docs/daemon.md#first-run-pairing-prompt) it shows *No device found — click
+to pair* instead, which opens the pairing wizard.
+
+There is no installer yet. To start the daemon with Windows, put a shortcut to the exe
+in your Startup folder (press Win+R and type `shell:startup` to open it).
 
 ### 3. Pair the device
 
@@ -120,13 +130,14 @@ serial log), enter your Wi-Fi name and password, and click **Pair**. When the de
 the daemon connects. The gauges start moving if they are wired; otherwise the serial
 log's `DAC values: cpu=… mem=…` line starts changing.
 
-Bluetooth pairing has not yet been tested on real hardware. If it fails for you, the
-[`secrets.h` development fallback](docs/provisioning.md#development-fallback-secretsh)
+If pairing does not work for you (it is [not yet tested on hardware](#status-and-limitations)),
+the [`secrets.h` development fallback](docs/provisioning.md#development-fallback-secretsh)
 puts the Wi-Fi credentials into the firmware build instead.
 
 To re-pair later or switch networks, hold the board's **BOOT** button for 5–15 s while it
-is running, then release it. Details and troubleshooting:
-[docs/provisioning.md](docs/provisioning.md#pairing-a-device).
+is running, then release it. A board without a BOOT button can use a jumper wire from
+GPIO0 to GND instead ([how](docs/hardware.md#boot-button-gpio0)). Details and
+troubleshooting: [docs/provisioning.md](docs/provisioning.md#pairing-a-device).
 
 ## Configuration
 
@@ -134,6 +145,8 @@ Most people only need the tray's **Settings…** dialog. It saves only the value
 change, to `%LocalAppData%\ResourceMonitorDaemon\settings.json`. Those override the
 shipped `appsettings.json` next to the exe, and `RESMON_` environment variables (`__`
 separates sections) override both ([how the layers work](docs/daemon.md#layers)).
+
+`Device:Host` means the `Host` key inside the `Device` object of the JSON file:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -177,8 +190,7 @@ The tray menu, notifications and dialogs are available in English and Simplified
 Chinese. With `auto` the daemon follows the Windows display language: Simplified
 Chinese display languages get the Chinese UI, everything else (including Traditional
 Chinese) gets English. Change it with **Language** in the settings dialog, or force it
-with `RESMON_Ui__Language`. The menu switches as soon as the setting is applied; dialogs
-that are already open keep their language. The log is always English.
+with `RESMON_Ui__Language`. The menu switches as soon as the setting is applied. The log is always English.
 
 The documentation uses the English labels; the Chinese UI has the same layout and menu
 order.
@@ -188,9 +200,9 @@ order.
 | Symptom | Things to check |
 | --- | --- |
 | "MQTT connection failed" notification | Is the ESP32 powered and on the same network? Does `resmon.local` resolve on this PC? Pairing saves the device's IP as a fallback; you can also set **Host** to the IP. The daemon keeps retrying in the background. |
-| Gauges sink to zero | No valid data for 5 s: sending is paused (tray menu), the daemon is not running, or the connection dropped. The daemon log says when it lost and regained the broker. On the ESP32 side, `MQTT client connected/disconnected` lines and `clients=0` in the `Status:` line show whether the daemon is connected; `Reset reason:` at boot shows whether the board restarted on its own ([serial output](docs/firmware.md#serial-output)). Unplugging USB reboots the board, so read the serial log before that. |
-| Device doesn't show up in the wizard | It is not in pairing mode: use the BOOT gesture (hold 5–15 s, release) and **Rescan**. Check that Bluetooth is on. |
-| Pairing code not read automatically | Close any serial monitor; the COM port can only be open in one program. Auto-read is only tried on ports that could be an ESP32 USB-serial bridge ([rules](docs/provisioning.md#serial-pairing-code-query)); to retry the USB read, click **Rescan** in the wizard and select the device again; otherwise type the code from the serial log. |
+| Gauges sink to zero | The needles start falling after 5 s without valid data. Check whether sending is paused (tray menu), the daemon is running, and the daemon log mentions a lost connection. The ESP32's [serial log](docs/firmware.md#serial-output) shows its side; read it before unplugging USB, because that reboots the board. |
+| Device doesn't show up in the wizard | It is not in pairing mode. Use the BOOT gesture (hold 5–15 s, release; [no BOOT button?](docs/hardware.md#boot-button-gpio0)), then click **Rescan**. Check that Bluetooth is on. |
+| Pairing code not read automatically | Close any serial monitor: only one program can open the COM port. Then click **Rescan** and select the device again, or type the code from the serial log. Auto-read only tries ports that look like an ESP32 USB-serial adapter ([rules](docs/provisioning.md#serial-pairing-code-query)). |
 | Pairing fails | See the [message table](docs/provisioning.md#if-pairing-fails). Remember the ESP32 needs 2.4 GHz. |
 | Serial log says `DAC not found at 0x59` | Check the DAC wiring and address; the firmware runs on without outputs. |
 | Upload fails with `Failed to connect to ESP32: Timed out waiting for packet header` | Use a USB data cable (not a charge-only one) and check the COM port driver. If the board needs it, hold BOOT while the upload starts connecting, then release it. |
@@ -206,16 +218,15 @@ For anything else, open the log from the tray menu. For more detail, set
 | --- | --- |
 | [`platformio.ini`](platformio.ini) | PlatformIO project for the firmware |
 | [`firmware/src`](firmware/src) | Firmware (`main.cpp`) and its configuration (`config.h`) |
-| [`firmware/include`](firmware/include) | Pure, unit-tested firmware logic |
-| [`firmware/test`](firmware/test) | Unity tests for `firmware/include` |
+| [`firmware/include`](firmware/include) | Firmware logic with no Arduino or hardware calls, so it can be unit-tested on its own |
+| [`firmware/test`](firmware/test) | Tests for `firmware/include`, using Unity (the C test framework PlatformIO runs) |
 | [`daemon/ResourceMonitorDaemon`](daemon/ResourceMonitorDaemon) | Windows tray app |
 | [`daemon/ResourceMonitorDaemon.Tests`](daemon/ResourceMonitorDaemon.Tests) | Daemon tests (console runner) |
+| [`daemon/tools`](daemon/tools) | Icon generator for the daemon ([details](docs/daemon.md#icons)) |
 | [`assets/SQ52_CPU_MEM_1to1.svg`](assets/SQ52_CPU_MEM_1to1.svg) | CPU/MEM gauge face to print for a square panel voltmeter |
 | [`docs`](docs) | Documentation |
 
 ## Building and testing
-
-The daemon and its tests need the .NET runtime listed under [What you need](#what-you-need).
 
 ```powershell
 # Daemon: build and run the tests (prints "N/N passed")

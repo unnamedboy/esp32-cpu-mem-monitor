@@ -6,6 +6,8 @@ test commands are in the [README](../README.md#building-and-testing).
 ## Before you start
 
 - Read [architecture.md](architecture.md) for how the pieces fit together.
+- Report bugs and ideas as GitHub issues. For a change, fork the repository, work on a
+  branch, and open a pull request against `main`.
 - Keep changes small and focused. The project is a prototype, so prefer configurable,
   incremental changes over assumptions about hardware that hasn't been measured.
 - Don't change the MQTT payloads, topics or the pairing protocol unless that is the
@@ -22,8 +24,9 @@ test commands are in the [README](../README.md#building-and-testing).
 - Optional hardware must fail safe: the firmware has to boot and run without the DAC
   or any other I2C device, and say so in its diagnostics.
 - Clamp every value that drives an output.
-- Put decision logic in a pure header under `firmware/include` and add Unity tests in a
-  `firmware/test/test_<name>/` folder, one folder per suite.
+- Put decision logic in a pure header under `firmware/include` and add Unity tests (Unity
+  is the C unit-test framework PlatformIO runs) in a `firmware/test/test_<name>/` folder,
+  one folder per suite.
 - Keep the startup diagnostics current: build ID, enabled features, pins, detected I2C
   devices, free heap, Wi-Fi and MQTT state.
 - Respect the ESP32 pin constraints listed in [hardware.md](hardware.md#pins-and-bus).
@@ -50,23 +53,23 @@ separate. Don't turn photo estimates into enclosure CAD; measure.
 
 Firmware changes:
 
-1. `pio run -e esp32dev` builds, and the tests compile with
-   `pio test -e esp32dev --without-uploading --without-testing` (or run on a board with
-   `pio test -e esp32dev`, then re-flash with `pio run -e esp32dev -t upload`). The
-   compile-only run reports each suite as SKIPPED with "0 test cases"; that is expected.
-2. With a board: the startup diagnostics are complete and contain no secrets; valid,
-   invalid and stale metrics behave as expected; the firmware runs without the DAC;
-   `resmon/status` still arrives every 10 s without SSID, IP, MAC, pairing code or
-   password.
+1. The firmware builds and its tests compile (or pass on a board), using the
+   [firmware commands in the README](../README.md#building-and-testing).
+2. With a board:
+   - The startup diagnostics are complete and contain no secrets.
+   - Valid, invalid and stale metrics behave as expected. Pause sending in the tray menu
+     (or exit the daemon), then use the
+     [`mosquitto_pub` example](protocol.md#metric-payloads): publish `42.5` (the needle
+     moves), `abc` and `150` (ignored), then stop and watch the needle fall to zero.
+   - The firmware runs without the DAC.
+   - `resmon/status` still arrives every 10 s without SSID, IP, MAC, pairing code or
+     password.
 
 Daemon changes:
 
 1. The solution builds and all tests pass.
 2. Reconnects don't block sampling, settings changes apply without a restart, and logs
    and notifications contain no credentials.
-
-The tests need the .NET runtime listed under
-[What you need](../README.md#what-you-need).
 
 If a running daemon locks the build output, build to a separate folder (ignored by
 git). Run this from the repository root and keep the folder inside `daemon\`: the

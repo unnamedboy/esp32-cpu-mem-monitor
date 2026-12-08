@@ -1,7 +1,7 @@
 # Optional: Grafana Loki
 
 The daemon can push its own log, a periodic metrics line and the ESP32's status messages
-to **your own** Grafana Loki. This is off by default, and the repository contains no
+to **your own** Grafana Loki, a log database that you query from Grafana with LogQL. This is off by default, and the repository contains no
 URL, tenant or token: you enter them yourself.
 
 ## Setup
@@ -13,23 +13,27 @@ URL, tenant or token: you enter them yourself.
    - **Self-hosted Loki**: for example `http://loki:3100`, usually auth mode `None`. Set
      Tenant only if multi-tenancy is enabled (sent as `X-Scope-OrgID`).
 2. Open **Observability…** from the tray menu, tick **Send to Grafana Loki**,
-   and fill in URL, Auth mode, Username and Token.
+   and fill in the values from step 1: URL and Auth mode, Username and Token only for
+   `Basic` or `Bearer`, Tenant only if you need it.
 3. Click **Test**. It pushes one test line and shows the HTTP status (Loki
    answers 204 on success) or the error.
 4. Click **Save**. The change applies without a restart. Turning the sink off stops collection
    and discards anything still queued.
+5. Check that data arrives: in Grafana open **Explore**, choose your Loki data source and
+   run `{app="resmon-daemon"}`.
 
-`/loki/api/v1/push` is appended to the URL only when it has no path, so a full push URL
-or a reverse-proxy path also works. If you use credentials, use `https`. For a plain
+If the URL has no path, `/loki/api/v1/push` is added. A URL with a path is used
+unchanged, so behind a reverse proxy enter the full push URL, ending in
+`/loki/api/v1/push`. If you use credentials, use `https`. For a plain
 `http` URL with credentials, the dialog asks before every **Test**, and before **Save**
 when the sink is enabled.
 
 ### The token
 
 The token is saved only as Windows DPAPI ciphertext (`TokenProtected` in
-`%LocalAppData%\ResourceMonitorDaemon\settings.json`). Only the same Windows user account can
-decrypt it (with a roaming or domain profile that can include other PCs), which
-includes any program running as that user. Leaving the
+`%LocalAppData%\ResourceMonitorDaemon\settings.json`). Any program running under your
+Windows account can decrypt it, including on other PCs if you use a roaming or domain
+profile. Leaving the
 token box empty keeps the saved token; **Clear** removes it. For automation, set
 `RESMON_Observability__Loki__Token` instead (read at startup, like all
 [environment variables](../README.md#configuration)): it takes precedence and is never
@@ -39,8 +43,14 @@ written to disk. A plain `Token` key in a JSON file is ignored with a warning. T
 ## Settings
 
 Section `Observability:Loki`; environment form `RESMON_Observability__Loki__<Name>`. The
-Observability dialog edits the token and the first seven settings; the rest are JSON
-or environment only.
+Observability dialog edits the token and most settings; `MinLevel`, `BatchMaxEntries`,
+`QueueCapacity`, `FlushIntervalMs` and `Gzip` can only be set in JSON or the
+environment. For example, add this to `%LocalAppData%\ResourceMonitorDaemon\settings.json`
+(the colon in `Observability:Loki` means nested objects):
+
+```json
+{ "Observability": { "Loki": { "MinLevel": "Debug" } } }
+```
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -51,7 +61,7 @@ or environment only.
 | `TenantId` | empty | Optional `X-Scope-OrgID` |
 | `IncludeHostLabel` | `false` | Adds `host="<PC name>"` to every stream |
 | `MetricsIntervalSeconds` | `10` | One metrics line per interval, 0–3600; `0` turns it off |
-| `MinLevel` | `Information` | Lowest daemon log level forwarded (the normal `Logging` filter applies first) |
+| `MinLevel` | `Information` | Lowest daemon log level forwarded: `Trace`, `Debug`, `Information`, `Warning`, `Error` or `Critical` (the normal `Logging` filter applies first) |
 | `BatchMaxEntries` | `500` | Entries per push, 1–5000 |
 | `QueueCapacity` | `5000` | Queued entries, 100–100000; when full, the oldest are dropped |
 | `FlushIntervalMs` | `2000` | Maximum wait before a partial batch is sent, 100–60000 |
@@ -59,8 +69,9 @@ or environment only.
 
 ## Streams
 
-All streams use fixed, low-cardinality labels, plus `host="<PC name>"` when
-`IncludeHostLabel` is on.
+Loki groups log lines into streams, one per distinct combination of label values, so
+labels should only take a few fixed values. All streams use fixed labels, plus
+`host="<PC name>"` when `IncludeHostLabel` is on.
 
 | Labels | Content |
 | --- | --- |
@@ -70,7 +81,7 @@ All streams use fixed, low-cardinality labels, plus `host="<PC name>"` when
 
 ## What is sent, and privacy
 
-Nothing is kept or sent until you enable the sink and enter a URL; lines logged during
+Nothing is sent until you enable the sink and enter a URL; lines logged during
 startup are briefly buffered in memory and discarded if the sink is off. The one exception
 is **Test**: it pushes a single fixed line (`Resource Monitor daemon: observability test
 line`) to the URL in the dialog, with the credentials and host label entered there, even
@@ -81,10 +92,9 @@ Log lines are redacted before they are sent:
 - per-user folders become `%LOCALAPPDATA%`, `%APPDATA%` or `%USERPROFILE%`, including
   their short 8.3 forms such as `C:\Users\ABCDEF~1`;
 - the profile folder in any other absolute path (`C:\Users\<name>\…` or
-  `\\server\Users\<name>\…`) becomes `<user>`. The name ends at the next path separator,
-  quote, bracket, comma, semicolon or invalid file-name character, so a folder name that
-  itself contains `' ( ) , ;` is only partly replaced. `Public`, `Default`,
-  `Default User` and `All Users` are kept; relative paths and URLs are left alone;
+  `\\server\Users\<name>\…`) becomes `<user>`; a folder name with unusual punctuation
+  may be only partly replaced. `Public`, `Default`, `Default User` and `All Users` are
+  kept; relative paths and URLs are left alone;
 - your Windows user name becomes `<user>` as a whole word, case-insensitively. If the
   name is a common word such as `admin`, that word is replaced in ordinary text too.
   Names shorter than 3 characters are not replaced in free text (that would mangle
@@ -111,20 +121,20 @@ Sampling and MQTT publishing never wait for Loki; the sampling loop only adds a 
 entry to the queue.
 
 - Network errors, timeouts and 5xx responses are retried with backoff (1 s doubling to
-  60 s) for as long as the outage lasts. Entries are lost only if the bounded queue
-  overflows (`QueueCapacity`, default 5000): it then drops the oldest entries and
+  60 s) for as long as the outage lasts. During such an outage, entries are lost only if
+  the bounded queue overflows (`QueueCapacity`, default 5000): it then drops the oldest entries and
   reports the count in the local log at most once a minute.
 - 429 honours `Retry-After` (up to 60 s). After 3 throttled attempts a batch is split in
   half; a single entry throttled 3 times without `Retry-After` is dropped.
-- A batch is at most 1 MiB of JSON as sent (raw UTF-8, so Chinese text is not inflated
-  by escaping). A 413 response splits the batch; a single entry that is still too large
+- A batch is at most 1 MiB of uncompressed JSON. A 413 response splits the batch; a single entry that is still too large
   is dropped.
 - Other 4xx responses and redirects drop the batch, with one warning per status code.
   When Loki says `total ignored: N out of M`, only those N entries count as dropped.
   Loki rejects entries older than its `reject_old_samples_max_age` (about a week by
-  default).
-- 401, 403 and 404 also back off, so wrong credentials or a wrong URL are not retried
-  every flush interval.
+  default), so after an outage longer than that, old queued entries are dropped.
+- 401, 403 and 404 drop the batch like other 4xx responses and then back off, so wrong
+  credentials or a wrong URL are not retried every flush interval. Until you fix them,
+  every batch is lost.
 - On exit the daemon spends at most 2 s flushing
   (`ObservabilityService.ShutdownFlushBudget`). There is no disk buffer, so entries
   still queued then, or when the process is killed, are lost.

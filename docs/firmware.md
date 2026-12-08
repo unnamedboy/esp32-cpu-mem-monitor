@@ -3,7 +3,27 @@
 The firmware is an Arduino sketch built with PlatformIO. It joins Wi-Fi, runs the MQTT
 broker, turns the received percentages into DAC outputs, and handles Bluetooth pairing.
 Wire formats are in [protocol.md](protocol.md) and [provisioning.md](provisioning.md);
-pins and wiring in [hardware.md](hardware.md).
+pins and wiring in [hardware.md](hardware.md). The commands to
+[flash](../README.md#1-flash-the-firmware), [build and test](../README.md#building-and-testing)
+are in the README.
+
+Terms used on this page:
+
+| Term | Meaning |
+| --- | --- |
+| MQTT broker | The server that receives published messages and passes them to subscribers; here it runs on the ESP32 itself |
+| DAC | Digital-to-analogue converter: turns a number into a voltage for a gauge. The `DFRobot_GP8XXX` library is its driver |
+| mDNS | Lets other devices find the ESP32 as `resmon.local` without a DNS server |
+| DHCP | How the router gives the ESP32 its IP address |
+| RSSI | Wi-Fi signal strength in dBm; closer to 0 is stronger (−50 good, −80 weak) |
+| UART0 | The serial port that goes to USB; used for flashing and the serial log |
+| NVS | Non-volatile storage: a key-value area in flash that survives reboots and uploads |
+| RTC memory | A small memory that survives a software restart but not a power cut |
+| Backoff | Waiting longer after each failed attempt before trying again |
+| ESP-IDF | Espressif's official ESP32 SDK; the Arduino core used here is built on it |
+| BLE | Bluetooth Low Energy, used only for pairing |
+| I2C, pull-up | The two-wire bus to the DAC and the resistors that hold its lines high ([hardware.md](hardware.md#electrical-safety)) |
+| Debounce | Ignoring the brief flicker of a button contact, here for 50 ms |
 
 ## Toolchain
 
@@ -14,10 +34,12 @@ pins and wiring in [hardware.md](hardware.md).
   needs code changes.
 - `mlesniew/PicoMQTT @ 1.3.0` for the broker.
 - `DFRobot_GP8XXX` at a fixed 2023 commit; later commits need core 3.x.
-- Partition table `min_spiffs.csv`: the Bluetooth + Wi-Fi image (about 1.6 MB) does not
-  fit the default 1.25 MB app slot. `min_spiffs.csv` has two 1.875 MB app slots and
-  128 KB SPIFFS, and keeps NVS where the default table has it, so stored Wi-Fi
-  credentials and the pairing code survive a switch between the two tables.
+- Partition table `min_spiffs.csv`. The partition table divides the 4 MB flash into
+  areas. The Bluetooth + Wi-Fi program (about 1.6 MB) does not fit the default 1.25 MB
+  app slot (the area that holds the program). `min_spiffs.csv` has two 1.875 MB app
+  slots and shrinks SPIFFS, a small file system this firmware does not use, to 128 KB.
+  It keeps NVS where the default table has it, so stored Wi-Fi credentials and the pairing code survive a
+  switch between the two tables.
 - `-DCORE_DEBUG_LEVEL=1` (errors only). Levels 0 to 2 are accepted; `config.h` stops
   the build at level 3 or higher. At level 5 the Arduino core logs the Wi-Fi password
   received during pairing; levels 3 and 4 leak no secrets but flood the serial port
@@ -33,7 +55,7 @@ pins and wiring in [hardware.md](hardware.md).
 | [`firmware/src/main.cpp`](../firmware/src/main.cpp) | `setup()`, `loop()` and everything that touches hardware or the network |
 | `firmware/src/secrets.h` | Optional development Wi-Fi fallback, ignored by git ([details](provisioning.md#development-fallback-secretsh)) |
 | [`firmware/include/`](../firmware/include) | Pure logic with no Arduino dependencies, unit-tested |
-| [`firmware/test/`](../firmware/test) | Unity tests for the headers in `firmware/include` |
+| [`firmware/test/`](../firmware/test) | Tests for the headers in `firmware/include`, using Unity (the C unit-test framework PlatformIO runs) |
 
 The headers in `firmware/include`:
 
@@ -46,8 +68,7 @@ The headers in `firmware/include`:
 | `button_long_press.h` | BOOT hold-and-release detector |
 | `status_payload.h` | `resmon/status` JSON formatting |
 
-Keep new hardware settings in `config.h` and new decision logic in a testable header,
-rather than scattering constants or branching through `main.cpp`.
+Where new settings and logic go: [contributing.md](contributing.md#firmware-conventions).
 
 ## Startup
 
@@ -69,12 +90,15 @@ rather than scattering constants or branching through `main.cpp`.
 
 ## Main loop
 
-`loop()` is designed not to block. There are two known exceptions: a `resmon/status`
-subscriber that stops reading can stall it
-([known limitation](protocol.md#known-limitation)), and when provisioning gives up and
-switches to the `secrets.h` fallback while the provisioning manager is still running,
-shutting the manager down can wait once for up to the BLE cleanup delay (5 s). Each
-pass:
+`loop()` doesn't block, with two known exceptions:
+
+- a `resmon/status` subscriber that stops reading can stall it
+  ([known limitation](protocol.md#known-limitation));
+- when provisioning gives up and switches to the `secrets.h` fallback while the
+  provisioning manager is still running, shutting the manager down can wait once for up
+  to 5 s (the BLE cleanup delay).
+
+Each pass:
 
 - reads the BOOT button (50 ms debounce);
 - reads at most 64 bytes of serial input;
@@ -113,9 +137,8 @@ Wi-Fi and BLE can only run together with modem sleep, so it stays on while the B
 controller is enabled (during pairing) and is turned off once BLE has stopped. This
 raises the board's average current draw.
 
-The core still makes one automatic retry after the first disconnect of each boot,
-independently of the auto-reconnect setting. That single extra attempt can overlap with
-the firmware's own policy; it is bounded and not repeated.
+You may see one extra connect attempt after the first disconnect of each boot; the
+Arduino core makes it on its own.
 
 IP address, SSID and RSSI for diagnostics are read from the `GOT_IP` event and directly
 from the Wi-Fi driver, because the Arduino `WiFi` accessors report nothing after the
@@ -125,8 +148,10 @@ provisioning manager has started Wi-Fi itself.
 
 If the DAC is found, `initDac()` sets both outputs to DAC code 0, and they stay there
 until the first valid message for them arrives. A valid payload (`0..100`; anything
-else is ignored) is quantised to 0–255 and written to the DAC at once, scaled to the 15-bit code 0–32767. After 5 s without an
-update a metric falls by one step every 50 ms until it reaches zero. Re-pairing with the
+else is ignored) is quantised to 256 steps (0–255). That value is scaled to the GP8413's
+15-bit code (0–32767), so 100 % is the top of the 0–5 V range. It is written to the DAC
+at once, and the outputs are also refreshed every second. After 5 s without an update
+a metric falls by one step every 50 ms until it reaches zero. Re-pairing with the
 BOOT button sets both outputs to zero before the restart.
 
 ## Serial output
@@ -134,15 +159,20 @@ BOOT button sets both outputs to zero before the restart.
 The serial port (UART0, 115200 baud) carries human-readable diagnostics and the
 pairing-code query. Output is rate-limited so the query stays usable:
 
-- `Reset reason: …` at boot. `software restart` follows re-pairing and provisioning
-  retries; anything else other than `power-on` or `external pin` means the board
-  restarted on its own (crash, watchdog or brownout);
+- `Reset reason: …` at boot. `power-on` means a power cut, plugging in USB, or the
+  EN/RESET button (including the reset an upload tool does); `software restart`
+  follows re-pairing and provisioning retries. Anything else means the board restarted
+  on its own (crash, watchdog or brownout);
 - `DAC values: cpu=… mem=…` only when the values change, at most every 10 s;
 - `MQTT client connected: <id> (clients=N)` and `MQTT client disconnected: …`, which
   show when the daemon (or another client) comes and goes;
 - a `Status:` line every 60 s. While connected it reads
   `Status: wifi=connected ip=… rssi=… source=… mdns=… mqtt=… clients=… dac=… cpu=… mem=… heap=… min_heap=… status_last=…`;
   otherwise `Status: wifi=<state> source=… last_reason=… mqtt=… dac=… cpu=… mem=… heap=… min_heap=… status_last=…`.
+  `last_reason` (also in the `Wi-Fi: connecting` line) is the ESP-IDF Wi-Fi disconnect
+  reason code, for example 201 network not found, 202 authentication failed, 15
+  handshake timeout (often a wrong password) or 200 access point lost (weak signal);
+  see the [full list](https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/api-guides/wifi.html#wi-fi-reason-code).
   `clients` is the number of connected MQTT clients; `cpu` and `mem` are the current
   0–255 output values; `status_last` is the time since the last status publish attempt,
   which does not confirm delivery;
@@ -157,7 +187,7 @@ The SSID is printed once per connection; passwords are never printed.
 | Wi-Fi credentials | ESP-IDF Wi-Fi storage in NVS (not encrypted) | BOOT gesture, flash erase |
 | Pairing code | NVS namespace `resmon`, key `pop` | Flash erase only |
 | Re-pairing request | NVS namespace `resmon`, key `prov_req` | Next boot |
-| Failed provisioning starts | RTC memory | Any reset other than a software restart (power-on, EN/reset button, brownout, watchdog), a successful start, giving up or switching to the `secrets.h` fallback, BOOT gesture |
+| Failed provisioning starts | RTC memory (survives a software restart, lost on power-off) | See [provisioning.md](provisioning.md#firmware-behaviour-worth-knowing) |
 
 The `secrets.h` fallback is applied with RAM-only Wi-Fi storage and is never written to
 NVS.
@@ -168,7 +198,7 @@ Selected settings from [`config.h`](../firmware/src/config.h):
 
 | Setting | Value | Purpose |
 | --- | --- | --- |
-| `FIRMWARE_BUILD_ID` | `"phase4-ble-prov-status-wifi-recovery"` | Reported in diagnostics and `resmon/status` |
+| `FIRMWARE_BUILD_ID` | a short build name | Reported in diagnostics and `resmon/status` |
 | `I2C_SDA_PIN`, `I2C_SCL_PIN` | 21, 22 | I2C bus |
 | `DAC_I2C_ADDRESS` | `0x59` | GP8413 DAC |
 | `CPU_OUTPUT_CHANNEL`, `MEM_OUTPUT_CHANNEL` | 0, 1 | DAC channels |
@@ -182,5 +212,5 @@ Selected settings from [`config.h`](../firmware/src/config.h):
 | `PROV_START_MAX_ATTEMPTS` | 3 | Failed provisioning starts before giving up |
 | `MQTT_BROKER_PORT` | 1883 | Broker port |
 | `CPU_TOPIC`, `MEM_TOPIC`, `STATUS_TOPIC` | `resmon/cpu`, `resmon/mem`, `resmon/status` | MQTT topics |
-| `ENABLE_STATUS_TOPIC` | 1 | Set to 0 (e.g. `-DENABLE_STATUS_TOPIC=0`) to disable the status topic |
+| `ENABLE_STATUS_TOPIC` | 1 | Add `-DENABLE_STATUS_TOPIC=0` to `build_flags` in `platformio.ini` to disable the status topic |
 | `STATUS_INTERVAL_MS` | 10000 | Status publish interval |

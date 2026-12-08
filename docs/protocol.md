@@ -12,6 +12,10 @@ single device on a trusted home or lab LAN.
 | `resmon/mem` | daemon → ESP32 | Memory usage, same format, e.g. `68.0` | 0 | no |
 | `resmon/status` | ESP32 → subscribers | Device health, compact JSON, at most 256 bytes ([below](#device-status)) | 0 | no |
 
+QoS 0 means each message is sent once with no acknowledgement; a lost message is not
+resent. Not retained means the broker keeps no copy, so a client that subscribes later
+only sees new messages.
+
 The topic identifies the metric; payloads have no envelope, timestamp or version.
 
 The daemon's topic names are configurable (`Device:CpuTopic`, `Device:MemTopic`,
@@ -27,11 +31,14 @@ The daemon formats each value with one decimal place in the invariant culture
 The firmware parses the payload as a float, allows surrounding whitespace, and ignores
 anything that is not a finite number in `0..100`. CPU and memory are handled
 independently. A metric that receives no valid update for 5 s (`METRIC_TIMEOUT_MS`)
-starts falling towards zero by one 8-bit output step every 50 ms, so a full-scale
-needle reaches zero in about 13 s. This is how the gauges show that the PC has stopped
+starts falling towards zero by one step of the 0–255 output scale (about 0.4 % of full
+scale) every 50 ms, so a full-scale needle reaches zero in about 13 s. This is how the gauges show that the PC has stopped
 sending, for example when it sleeps or the daemon is paused.
 
-To exercise the device without the daemon, any MQTT client works, for example:
+To exercise the device without the daemon, any MQTT client works, for example the
+command-line clients from [Mosquitto](https://mosquitto.org/download/) (you don't need
+its broker). Pause sending in the tray menu first, or exit the daemon; otherwise it
+overwrites your value every second:
 
 ```sh
 mosquitto_pub -h resmon.local -t resmon/cpu -m 42.5
@@ -46,7 +53,8 @@ Only clients subscribed to the topic receive it.
 - Every 10 s (`STATUS_INTERVAL_MS`) while Wi-Fi is connected. The first message is sent
   10 s after the broker starts.
 - QoS 0, not retained, at most 256 bytes (`STATUS_PAYLOAD_MAX`).
-- Enabled by default; build with `-DENABLE_STATUS_TOPIC=0` to turn it off.
+- Enabled by default; add `-DENABLE_STATUS_TOPIC=0` to `build_flags` in `platformio.ini`
+  to turn it off.
 
 ```json
 {"v":1,"build":"example-build","uptime_s":1234,"heap_free":182344,"heap_min":150000,"rssi":-61,"wifi":"connected","prov":"provisioned","dac":true}
@@ -79,20 +87,18 @@ Rules for consumers:
 
 ### How the daemon uses it
 
-The daemon subscribes to `Device:StatusTopic` after every successful connect (it uses a clean
-session, so each reconnect needs a new subscription). It accepts a message only if it
-is valid UTF-8, at most 1 KB, a JSON object, and has an integer `v` of 1. Valid
-messages are rate-limited to a burst of 3 followed by one message per 5 s; messages
-over the limit are only counted, with a warning at most once a minute. A message
-within the limit is logged at Debug level and, if the optional [Loki sink](loki.md)
-is enabled, forwarded with only the fields listed above, type-checked and
-re-serialized in that order. The broker is unauthenticated, so the rate limit stops
-another client on the LAN from flooding the log or your Loki.
+The daemon subscribes to `Device:StatusTopic` after every connect. It checks each
+message against the schema above and rate-limits them, because the broker has no
+authentication and another client on the LAN could otherwise flood the log or your
+Loki. Accepted messages are logged at Debug level and, if the optional
+[Loki sink](loki.md) is enabled, forwarded with only the schema fields. The exact limits
+are in [daemon.md](daemon.md#mqtt-connection).
 
 ### Known limitation
 
 The firmware writes status messages to each subscriber's TCP connection from its main
 loop. A client that keeps its connection open but stops reading (for example a
-suspended `mosquitto_sub`) fills the ESP32's send buffer after about 20 messages (an estimate). After
-that, each publish can stall the loop for 10 s or more. MQTT keep-alive normally drops
-such a client first; this has not yet been checked on hardware.
+suspended `mosquitto_sub`) fills the ESP32's send buffer after roughly 20 messages. After
+that, each publish can stall the loop for 10 s or more. MQTT keep-alive (the broker
+drops a client that stays silent for too long) normally removes such a client first;
+this has not yet been checked on hardware.

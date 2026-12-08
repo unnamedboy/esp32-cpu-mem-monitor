@@ -5,9 +5,8 @@ receives your network name and password from the Windows app over an encrypted
 Bluetooth LE session. This page covers pairing from the user's side, the security
 model, and the protocol details that the firmware and the Windows client share.
 
-> **Not yet tested on hardware.** The firmware side and the Windows client are
-> implemented and unit-tested, but pairing has not yet been run against a physical
-> ESP32. Please report what you find.
+> **Pairing is [not yet tested on hardware](../README.md#status-and-limitations).**
+> Please report what you find.
 
 ## How the device chooses its Wi-Fi
 
@@ -30,6 +29,10 @@ bytes of its Wi-Fi MAC address) and prints its pairing code to the USB serial lo
 Provisioning: name=PROV_RESMON_A1B2C3 pop=ABCDEFGH
 ```
 
+`pop` is the pairing code. ESP-IDF (Espressif's ESP32 SDK, which provides the pairing
+protocol) calls it the *proof of possession* (PoP): knowing it
+proves you have physical access to the device.
+
 ## Pairing a device
 
 You need a Windows 10 (2004 or later) or Windows 11 PC with Bluetooth LE, and the
@@ -39,9 +42,8 @@ daemon running.
    itself at startup. For a device that is already configured, or one built with
    `secrets.h`, use the [BOOT gesture](#re-pairing-and-changing-networks).
 2. **Open the wizard.** Right-click the tray icon and choose **Pair device…**. On the
-   very first run of the daemon, the first "MQTT connection failed"
-   notification instead says *No device found — click to pair*; clicking it opens the
-   wizard (see [when the prompt appears](daemon.md#first-run-pairing-prompt)).
+   daemon's first run, the notification *No device found — click to pair* also opens it
+   ([when it appears](daemon.md#first-run-pairing-prompt)).
 3. **Select the device.** The wizard scans for 5 s and lists `PROV_RESMON_…` devices
    with their signal strength. A single device is selected automatically. Click
    **Rescan** if the device was not in pairing mode yet. If Bluetooth is off, turn it
@@ -60,12 +62,17 @@ daemon running.
    decline, type the name. **The ESP32 supports 2.4 GHz only.** If you use **Use this
    PC's Wi-Fi** and Windows reports that this PC is connected on 5 or 6 GHz, the wizard
    warns you; either way, make sure the router also offers the network on 2.4 GHz.
-6. **Click Pair.** Progress shows the steps: connect to device, secure session, send
-   Wi-Fi settings, wait for Wi-Fi, save device address and daemon connects (after a lost
-   Bluetooth link, the save step checks the network connection instead). **Cancel**
-   stops the attempt; closing the wizard cancels everything.
+6. **Click Pair.** The wizard shows each step as it runs:
+   - connect to the device;
+   - set up the encrypted session;
+   - send the Wi-Fi settings;
+   - wait for the device to join Wi-Fi;
+   - save the device address and wait for the daemon to connect.
+
+   **Cancel** stops the attempt; closing the wizard cancels everything.
 7. **Done.** When the device reports its IP address, the wizard saves it as
-   `FallbackAddress` in the user settings file and changes nothing else. The daemon
+   `FallbackAddress` in the [user settings file](daemon.md#layers) and changes nothing
+   else. The daemon
    reconnects without a restart, and the wizard waits up to 45 s for that connection.
    It ends with *Connected, publishing.*, *Sending is paused* (resume it from the tray
    menu), or *The daemon keeps retrying … in the background*.
@@ -82,8 +89,7 @@ afterwards, and the password is never written to disk or to the log.
 | Wrong pairing code | Check the code in the serial log and try again. |
 | No Wi-Fi result within 30 s | Check the SSID, password and 2.4 GHz, then try again. A retry also detects a device that joined Wi-Fi late. |
 | Lost the Bluetooth link | The wizard first tries the configured `Host:Port` (default `resmon.local:1883`) for up to 15 s. If the device is still unreachable, rescan; if it no longer appears, use the BOOT gesture and pair again. |
-| "The device did not accept another attempt after the previous one failed" | Use the BOOT gesture, then rescan and pair. Don't power-cycle instead: the device has already stored the earlier settings and would restart with them and without Bluetooth. |
-| "The device could not accept the Wi-Fi settings; it may still be handling an earlier attempt" (for example a retry after the 30 s timeout) | Same as above: use the BOOT gesture, then rescan and pair; don't power-cycle. |
+| "The device did not accept another attempt after the previous one failed", or "The device could not accept the Wi-Fi settings; it may still be handling an earlier attempt" | Use the BOOT gesture, then rescan and pair. Don't power-cycle instead: the device has already stored the earlier settings and would restart with them and without Bluetooth. |
 | The device is already connected to network "…" | It joined a different network in an earlier attempt. To switch, use the BOOT gesture and pair again. |
 | No device in pairing mode found | Check power and pairing mode, then **Rescan**. |
 | Bluetooth is off / no usable BLE adapter | Turn Bluetooth on, or use a PC with a BLE adapter. |
@@ -102,18 +108,19 @@ credentials and restarts straight into pairing mode.
 - Releasing before 5 s does nothing.
 - Holding longer than 15 s is ignored, as protection against serial tools that hold
   GPIO0 low ([why](hardware.md#boot-button-gpio0)).
-- Do not hold BOOT while pressing EN/RESET or plugging in power: that starts the ESP32's
-  ROM download mode instead of the firmware.
-- If the device is power-cycled before it has received new Wi-Fi settings, the request
-  has already been used up and the old credentials are erased: it boots with the
-  `secrets.h` fallback if there is one, otherwise into pairing mode again. Once it has
-  received settings (for example after an attempt that timed out), it boots with those
-  instead; use the BOOT gesture again rather than power-cycling.
+- Do not hold BOOT while pressing EN/RESET or plugging in power
+  ([why](hardware.md#boot-button-gpio0)).
+- After the gesture the old network is erased. If the device restarts before it has
+  been paired, it uses the `secrets.h` fallback if there is one, otherwise it enters
+  pairing mode again. If it already received new settings (for example in an attempt
+  that timed out), it uses those. To pair again, use the gesture rather than
+  power-cycling.
 
 ### Boards that already have Wi-Fi settings
 
-Any earlier firmware that saved a Wi-Fi network in the ESP32's Wi-Fi storage (NVS) leaves
-it behind: for example an Arduino sketch that called `WiFi.begin(ssid, password)` (which
+Uploading new firmware does not touch NVS (non-volatile storage, the flash area where
+the ESP32 keeps settings such as the Wi-Fi network); only a full flash erase clears it.
+So any earlier firmware that saved a Wi-Fi network leaves it behind: for example an Arduino sketch that called `WiFi.begin(ssid, password)` (which
 saves by default), many ESP-IDF examples, or this project's own firmware from before
 BLE pairing. This firmware treats that network as paired: it connects with it, skips
 pairing mode, ignores `secrets.h`, and answers the serial query with
@@ -242,7 +249,8 @@ The outcome rules follow ESP-IDF 4.4.7 behaviour:
 The Windows client reads the pairing code over USB so the user doesn't have to type
 it.
 
-- UART0, 115200 8N1. Lines end with `\n` (`\r\n` is accepted). Lines longer than
+- UART0, 115200 baud, 8 data bits, no parity, 1 stop bit (the default in most serial
+  tools). Lines end with `\n` (`\r\n` is accepted). Lines longer than
   32 characters and unknown lines are ignored.
 - Send `RESMON?POP`.
 - In pairing mode the device answers `RESMON-POP name=PROV_RESMON_XXXXXX pop=ABCDEFGH`.
@@ -284,21 +292,15 @@ before the client can read the result). Implementation notes:
   within 5 s): the firmware restarts into pairing mode after 3 s and tries again. After
   3 failed starts in a row it connects with the `secrets.h` fallback if there is one,
   or stays up and logs `Power-cycle to retry` every 30 s. The count survives software
-  restarts. It is cleared by any other kind of reset (power-on, the EN/reset button,
-  brownout, watchdog), by a successful start, when the firmware gives up or falls back,
-  and by the BOOT gesture.
-- **A late start.** If BLE reports that it started after the 5 s timeout was already
-  handled (a retry restart pending, or given up), Bluetooth is in fact advertising:
-  the firmware cancels the restart, clears the re-pairing request, returns to pairing
-  mode and prints the pairing hint again. After a switch to the `secrets.h` fallback a
-  late start is ignored, because the provisioning manager was already shut down
-  (`decideProvisioningStarted()`).
+  restarts. A power cut, the EN/RESET button, a successful start, giving up, or the
+  BOOT gesture resets it.
 - **Wi-Fi drops during the 35 s after success** (for example the router reboots): the
   provisioning manager reports this as a credential failure, but the firmware keeps the
   credentials, stops BLE early, and lets its normal reconnect policy take over.
-- **An IP address before the credentials are accepted.** On a successful pairing the
-  device normally gets its IP address a moment before the manager confirms success, so the firmware
-  waits for that confirmation. It logs a warning only if the wait lasts 5 s.
+- **`Wi-Fi: got an IP while provisioning, but no credentials were accepted after 5 s`.**
+  On a successful pairing the device gets its IP address a moment before pairing is
+  confirmed, so the firmware waits for the confirmation. This warning means it never
+  came. The device stays in pairing mode, so pair again from the wizard.
 - **Build settings.** BLE pairing depends on a linker flag and a larger app partition;
   see [firmware.md](firmware.md#toolchain).
 
