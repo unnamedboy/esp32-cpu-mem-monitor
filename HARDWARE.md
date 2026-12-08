@@ -38,7 +38,7 @@ CPU and memory as a paired 1:1 gauge set rather than a voltage meter.
 
 | Rail | Source | Loads | Status | Notes |
 | --- | --- | --- | --- | --- |
-| ESP32 5 V / USB power | USB-C during development | ESP32 development board and carrier | Confirmed development power | Keep USB-C reachable for flashing and serial diagnostics |
+| ESP32 5 V / USB power | USB-C during development | ESP32 development board and carrier | Confirmed development power | Keep USB-C reachable for flashing and serial diagnostics. Firmware disables Wi-Fi modem sleep (`WIFI_DISABLE_MODEM_SLEEP` in `firmware/src/config.h`) for reachability, which raises average current draw; the actual draw has not been measured |
 | Logic 3.3 V | ESP32/carrier regulator | ESP32 GPIO and I2C logic | Confirmed logic domain | Do not expose GPIO to 5 V or 12 V signals |
 | DAC output domain | External DAC module | CPU and memory gauge signal inputs | Firmware-configured 0-5 V | Verify actual gauge signal input requirements before permanent wiring |
 | Backlight 12 V | 5 V to 12 V boost converter, Amazon ASIN `B0C2H6PFVH` | Voltmeter backlight lamps only | Selected, needs bench validation | Verify output voltage under load, input current from 5 V source, polarity, heat, and available headroom |

@@ -25,6 +25,8 @@ namespace ResourceMonitorDaemon
                 {
                     logging.ClearProviders();
                     logging.AddConsole();
+                    logging.AddProvider(new DaemonLoggerProvider(_logFilePath));
+                    logging.SetMinimumLevel(LogLevel.Information);
                 });
 
             using var host = builder.Build();

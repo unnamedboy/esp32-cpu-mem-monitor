@@ -28,7 +28,8 @@ Completed implementation summary:
   `firmware/src/secrets.example.h`.
 - A top-level README documents the real project state and local setup flow.
 - C++ PlatformIO tests cover metric payload parsing and DAC value mapping.
-- C# tests cover MQTT percentage payload formatting and clamping.
+- C# tests cover the daemon's pure logic; see
+  [daemon/IMPLEMENTATION_SUMMARY.md](daemon/IMPLEMENTATION_SUMMARY.md#tests).
 
 See [COMMUNICATION.md](COMMUNICATION.md) for the active message contract.
 See [HARDWARE.md](HARDWARE.md) for the current hardware design and open
@@ -66,12 +67,10 @@ reproducible configuration path for development.
 - `firmware/src/secrets.example.h` provides placeholder values only.
 - `.gitignore` excludes `firmware/src/secrets.h`, `bin/`, and `obj/` output folders.
 - Startup diagnostics print Wi-Fi state but not Wi-Fi passwords.
-
-### Remaining Work
-
-1. Add a firmware diagnostic for missing `WIFI_SSID` so an unconfigured build
-   fails visibly instead of waiting forever for Wi-Fi.
-2. Avoid printing SSID values unless useful for diagnosis; never print passwords.
+- An empty `WIFI_SSID` is reported at boot and Wi-Fi stays off; with
+  credentials, the firmware connects and reconnects from the main loop without
+  blocking startup.
+- Diagnostics never print the SSID or the password.
 
 ## Phase 3: Windows Configuration Module
 

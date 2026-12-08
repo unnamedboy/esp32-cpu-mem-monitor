@@ -17,6 +17,13 @@ namespace ResourceMonitorDaemon
         private IMqttClient? _mqttClient;
         private bool _isPaused;
         private bool _mqttConnected;
+        // Set once an outage has been logged/notified, so a long outage produces
+        // one error and one balloon instead of one every retry cycle.
+        private bool _outageReported;
+        // When the broker was last seen unreachable (connection lost or first
+        // failed attempt); null while connected.
+        private DateTime? _disconnectedSince;
+        private bool _hasConnectedBefore;
 
         public Action<string, string, ToolTipIcon>? OnNotification { get; set; }
 
@@ -72,7 +79,7 @@ namespace ResourceMonitorDaemon
                     var memInfo = NativeMemory.GetMemoryStatus();
 
                     string metrics = $"[Metrics] CPU: {cpuUsage:F1}% | RAM: {memInfo.UsedGB:F2}/{memInfo.TotalGB:F2} GB ({memInfo.MemoryLoad}%)";
-                    _logger.LogInformation(metrics);
+                    _logger.LogDebug(metrics);
 
                     if (_isPaused)
                     {
@@ -81,12 +88,22 @@ namespace ResourceMonitorDaemon
 
                     if (!_mqttConnected || _mqttClient?.IsConnected != true)
                     {
+                        if (_mqttConnected)
+                        {
+                            _logger.LogWarning("MQTT connection to ESP32 lost; reconnecting");
+                            _mqttConnected = false;
+                            _disconnectedSince ??= DateTime.Now;
+                        }
                         await ConnectToMqttBroker();
                     }
 
                     if (_mqttConnected)
                     {
                         await PublishMetricDataToMqtt(CPU_TOPIC, cpuUsage);
+                    }
+
+                    if (_mqttConnected)
+                    {
                         await PublishMetricDataToMqtt(MEM_TOPIC, memInfo.MemoryLoad);
                     }
                 }
@@ -117,7 +134,14 @@ namespace ResourceMonitorDaemon
 
                     if (_mqttClient.IsConnected)
                     {
+                        // A publish failed but the session survived; no outage to report.
+                        if (_disconnectedSince != null)
+                        {
+                            _logger.LogInformation("MQTT session to ESP32 still up; resuming");
+                            _disconnectedSince = null;
+                        }
                         _mqttConnected = true;
+                        _outageReported = false;
                         return true;
                     }
 
@@ -128,12 +152,32 @@ namespace ResourceMonitorDaemon
 
                     await _mqttClient.ConnectAsync(options);
                     _mqttConnected = true;
-                    _logger.LogInformation("Connected to ESP32 MQTT broker");
+                    var verb = _hasConnectedBefore ? "Reconnected" : "Connected";
+                    if (_disconnectedSince is DateTime since)
+                    {
+                        _logger.LogInformation($"{verb} to ESP32 MQTT broker after {(DateTime.Now - since).TotalMinutes:F1} min unreachable");
+                    }
+                    else
+                    {
+                        _logger.LogInformation($"{verb} to ESP32 MQTT broker");
+                    }
+                    _hasConnectedBefore = true;
+                    _outageReported = false;
+                    _disconnectedSince = null;
                     return true;
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning($"[Retry {retryCount + 1}/{MAX_RETRIES}] MQTT broker connection failed: {ex.Message}");
+                    _disconnectedSince ??= DateTime.Now;
+                    var retryMessage = $"[Retry {retryCount + 1}/{MAX_RETRIES}] MQTT broker connection failed: {ex.Message}";
+                    if (_outageReported)
+                    {
+                        _logger.LogDebug(retryMessage);
+                    }
+                    else
+                    {
+                        _logger.LogWarning(retryMessage);
+                    }
                     retryCount++;
 
                     if (retryCount < MAX_RETRIES)
@@ -145,7 +189,14 @@ namespace ResourceMonitorDaemon
             }
 
             _mqttConnected = false;
-            _logger.LogError($"Unable to connect to ESP32 MQTT broker ({MQTT_BROKER_HOST}:{MQTT_BROKER_PORT}) after {MAX_RETRIES} retries");
+            if (_outageReported)
+            {
+                _logger.LogDebug($"Still unable to connect to ESP32 MQTT broker ({MQTT_BROKER_HOST}:{MQTT_BROKER_PORT})");
+                return false;
+            }
+
+            _outageReported = true;
+            _logger.LogError($"Unable to connect to ESP32 MQTT broker ({MQTT_BROKER_HOST}:{MQTT_BROKER_PORT}) after {MAX_RETRIES} retries; retrying quietly until it comes back");
             OnNotification?.Invoke(
                 "MQTT connection failed",
                 $"Unable to connect to ESP32 MQTT broker ({MQTT_BROKER_HOST}:{MQTT_BROKER_PORT}).\nCheck that the ESP32 is powered on and connected to the same Wi-Fi.",
@@ -159,7 +210,8 @@ namespace ResourceMonitorDaemon
             {
                 if (_mqttClient == null || !_mqttClient.IsConnected)
                 {
-                    _mqttConnected = false;
+                    // Leave _mqttConnected alone: the next tick sees IsConnected == false,
+                    // logs the loss and reconnects.
                     return;
                 }
 
@@ -176,8 +228,9 @@ namespace ResourceMonitorDaemon
             }
             catch (Exception ex)
             {
-                _logger.LogWarning($"MQTT publish failed: {ex.Message}");
+                _logger.LogWarning($"MQTT publish failed: {ex.Message}; reconnecting");
                 _mqttConnected = false;
+                _disconnectedSince ??= DateTime.Now;
             }
         }
 

@@ -14,21 +14,22 @@ The .NET app in [daemon/ResourceMonitorDaemon](daemon/ResourceMonitorDaemon) cur
 - formats percentages in a stable one-decimal invariant format;
 - publishes values to the ESP32 MQTT broker on `resmon.local:1883`;
 - sends metrics on `resmon/cpu` and `resmon/mem`;
-- includes a tray UI with pause/resume controls and MQTT failure notifications;
+- includes a tray UI with pause/resume controls and a notification when the ESP32 becomes unreachable;
+- logs connection events to `daemon.log`, which the tray menu opens;
 - clamps values to the valid `0.0..100.0` range before publishing.
 
 ### ESP32 firmware
 
 The firmware in [firmware/src/main.cpp](firmware/src/main.cpp) currently does the following:
 
-- connects to Wi-Fi as a station;
+- connects to Wi-Fi as a station with modem sleep disabled, without blocking startup, and reconnects on its own after the link drops;
 - advertises the device via mDNS as `resmon.local`;
 - hosts a small MQTT broker with PicoMQTT on port 1883;
 - subscribes to `resmon/cpu` and `resmon/mem`;
 - validates incoming payloads and ignores malformed or out-of-range values;
 - updates two DAC channels for CPU and memory output;
 - fades stale metrics back toward zero after the configured timeout;
-- logs startup diagnostics including build id, I2C/DAC settings, free heap, and connection state.
+- logs startup diagnostics, Wi-Fi and MQTT client connection changes, and periodic health lines over the serial port (see [Troubleshooting](#troubleshooting-gauges-drop-to-zero-after-running-for-a-while)).
 
 ### Shared configuration and contract
 
@@ -104,8 +105,30 @@ Known limitations still present:
 
 - firmware Wi-Fi setup is still static/local rather than a first-run provisioning flow;
 - the daemon still uses hard-coded MQTT host and topic defaults;
+- the firmware cannot tell when Wi-Fi stays associated but stops passing traffic, and the main loop has no watchdog, so either case still needs a manual reset;
 - hardware wiring and enclosure decisions are still tracked in the design docs rather than being treated as final production assembly;
 - the project is still a prototype and should be considered “functional lab build” rather than a finished product.
+
+## Troubleshooting: gauges drop to zero after running for a while
+
+Both gauges falling to zero means the ESP32 has received no MQTT data for longer than `METRIC_TIMEOUT_MS` (5 s by default) and is fading the outputs as designed. Work out which side lost the link:
+
+1. Check that sending is not paused. If the tray menu offers `▶ 恢复发送 (Resume)`, it is.
+2. Open `daemon.log` (tray menu → `查看日志 (Log)`, or double-click the tray icon). A warning `MQTT connection to ESP32 lost`, or an error `Unable to connect to ESP32 MQTT broker`, means the PC cannot reach the broker; when the link comes back the log says how long the broker was unreachable. `MQTT publish failed` followed by `MQTT session to ESP32 still up; resuming` was a one-off failure and can be ignored.
+3. Check the broker from the PC:
+
+   ```powershell
+   Test-NetConnection resmon.local -Port 1883
+   ```
+
+   - The name does not resolve: nothing is answering mDNS for `resmon.local`, so the ESP32 is offline or its mDNS responder is not running.
+   - `TcpTestSucceeded : False` at the ESP32's address: the board is on the network but its broker is not accepting connections.
+   - `RemoteAddress` differs from the `IP address:` line in the ESP32 serial log: another host answered. Other devices on a LAN, such as a Home Assistant box, often run their own MQTT broker, so an open port 1883 alone does not identify the ESP32.
+4. Read the ESP32 serial log. Unplugging USB power reboots the board and clears the evidence, so keep the board attached to a PC running `pio device monitor` (from the repository root) while you reproduce the problem. Lines to look for:
+   - `Reset reason:` at boot. Anything other than `power-on` or `external pin` means the board rebooted on its own (crash, watchdog or brownout).
+   - `WiFi lost`, `WiFi disconnect events: ...` with the last disconnect reason, and `WiFi reconnected after N s`.
+   - `MQTT client connected` and `MQTT client disconnected`, which show when the daemon came and went as seen from the ESP32.
+   - `Health:`, printed every `HEALTH_LOG_INTERVAL_MS` (30 s by default). `mqttClients=0` while `wifi=connected` means the daemon is not connected; a `heap` value that keeps shrinking over hours points to a memory leak.
 
 ## Documentation
 
