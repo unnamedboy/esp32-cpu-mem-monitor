@@ -78,7 +78,7 @@ namespace ResourceMonitorDaemon.Observability
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             Padding = new Padding(12);
-            Icon = SystemIcons.Shield;
+            Icon = AppIcons.App;
 
             var layout = new TableLayoutPanel
             {

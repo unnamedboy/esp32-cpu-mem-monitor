@@ -34,6 +34,8 @@ namespace ResourceMonitorDaemon
         private readonly ToolStripMenuItem _logItem;
         private readonly ToolStripMenuItem _observabilityItem;
         private readonly ToolStripMenuItem _exitItem;
+        private readonly Icon _trayIcon;
+        private readonly int _menuIconSize;
         private readonly UiLanguageMonitor _languageMonitor;
         private SettingsForm? _settingsForm;
         private ObservabilityForm? _observabilityForm;
@@ -74,9 +76,20 @@ namespace ResourceMonitorDaemon
             contextMenu.Items.Add("-");
             contextMenu.Items.Add(_exitItem);
 
+            // Menu icons are drawn for 16-32 px; pick the one for this display scale. The bitmaps
+            // are shared (AppIcons cache) and must not be disposed here.
+            _menuIconSize = AppIcons.PickMenuSize(contextMenu.LogicalToDeviceUnits(16));
+            contextMenu.ImageScalingSize = new Size(_menuIconSize, _menuIconSize);
+            _settingsItem.Image = AppIcons.Menu(MenuIcon.Settings, _menuIconSize);
+            _pairItem.Image = AppIcons.Menu(MenuIcon.Pair, _menuIconSize);
+            _logItem.Image = AppIcons.Menu(MenuIcon.Log, _menuIconSize);
+            _observabilityItem.Image = AppIcons.Menu(MenuIcon.Observability, _menuIconSize);
+            _exitItem.Image = AppIcons.Menu(MenuIcon.Exit, _menuIconSize);
+
+            _trayIcon = AppIcons.AppAt(SystemInformation.SmallIconSize);
             _notifyIcon = new NotifyIcon
             {
-                Icon = SystemIcons.Shield,
+                Icon = _trayIcon,
                 ContextMenuStrip = contextMenu,
                 Text = Strings.Common_ProductName,
                 Visible = true
@@ -105,10 +118,17 @@ namespace ResourceMonitorDaemon
 
         private void UpdatePauseResumeLabel()
         {
-            var newText = _monitorService.IsPaused ? Strings.Tray_Resume : Strings.Tray_Pause;
+            var paused = _monitorService.IsPaused;
+            var newText = paused ? Strings.Tray_Resume : Strings.Tray_Pause;
             if (_pauseResumeItem.Text != newText)
             {
                 _pauseResumeItem.Text = newText;
+            }
+
+            var newImage = AppIcons.Menu(paused ? MenuIcon.Resume : MenuIcon.Pause, _menuIconSize);
+            if (!ReferenceEquals(_pauseResumeItem.Image, newImage))
+            {
+                _pauseResumeItem.Image = newImage;
             }
         }
 
@@ -323,6 +343,7 @@ namespace ResourceMonitorDaemon
             _pairingWizard?.Close();
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
+            _trayIcon.Dispose();
         }
 
         private void OnExit(object? sender, EventArgs e)

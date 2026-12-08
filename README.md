@@ -130,7 +130,7 @@ is running, then release it. Details and troubleshooting:
 
 ## Configuration
 
-Most people only need the tray's **⚙ Settings…** dialog. It saves only the values you
+Most people only need the tray's **Settings…** dialog. It saves only the values you
 change, to `%LocalAppData%\ResourceMonitorDaemon\settings.json`. Those override the
 shipped `appsettings.json` next to the exe, and `RESMON_` environment variables (`__`
 separates sections) override both ([how the layers work](docs/daemon.md#layers)).

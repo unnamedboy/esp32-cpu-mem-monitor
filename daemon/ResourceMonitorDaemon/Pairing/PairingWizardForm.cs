@@ -105,7 +105,7 @@ namespace ResourceMonitorDaemon.Pairing
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             Padding = new Padding(10);
-            Icon = SystemIcons.Shield;
+            Icon = AppIcons.App;
 
             var root = new TableLayoutPanel
             {

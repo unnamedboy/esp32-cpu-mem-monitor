@@ -89,13 +89,13 @@ Log file: {1}</value>
     <comment>{0} = error, {1} = logPath</comment>
   </data>
   <data name="Tray_Pause" xml:space="preserve">
-    <value>⏸ Pause sending</value>
+    <value>Pause sending</value>
   </data>
   <data name="Tray_Resume" xml:space="preserve">
-    <value>▶ Resume sending</value>
+    <value>Resume sending</value>
   </data>
   <data name="Tray_Settings" xml:space="preserve">
-    <value>⚙ Settings…</value>
+    <value>Settings…</value>
   </data>
   <data name="Tray_PairDevice" xml:space="preserve">
     <value>Pair device…</value>

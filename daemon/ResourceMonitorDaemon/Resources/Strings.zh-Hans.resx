@@ -84,13 +84,13 @@
 日志文件：{1}</value>
   </data>
   <data name="Tray_Pause" xml:space="preserve">
-    <value>⏸ 暂停发送</value>
+    <value>暂停发送</value>
   </data>
   <data name="Tray_Resume" xml:space="preserve">
-    <value>▶ 恢复发送</value>
+    <value>恢复发送</value>
   </data>
   <data name="Tray_Settings" xml:space="preserve">
-    <value>⚙ 设置…</value>
+    <value>设置…</value>
   </data>
   <data name="Tray_PairDevice" xml:space="preserve">
     <value>配对设备…</value>
